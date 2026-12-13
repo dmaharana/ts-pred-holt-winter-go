@@ -16,10 +16,13 @@ no_header = false
 seasonal = additive
 # 0 = auto-detect via ACF/periodogram
 period = 0
-# Optional manual overrides in [0, 1]
+damped = false
+loss_steps = 1
+# Optional manual overrides in [0, 1] (phi in (0, 1])
 alpha =
 beta =
 gamma =
+phi =
 
 [forecast]
 # Specify one of steps, horizon (e.g. 24h, 7d), or until (timestamp)
@@ -33,5 +36,5 @@ seed = 42
 [output]
 # csv | json | table
 format = csv
-metrics = false
+metrics = true
 include_fitted = false

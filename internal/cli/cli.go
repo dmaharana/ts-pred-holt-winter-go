@@ -56,9 +56,12 @@ func Run(
 		res, err := hw.FitAndForecast(g.Series.Values(), hw.Options{
 			Seasonal:   hw.SeasonalityMode(cfg.Model.Seasonal),
 			Period:     cfg.Model.Period,
+			Damped:     cfg.Model.Damped,
+			LossSteps:  cfg.Model.LossSteps,
 			Alpha:      cfg.Model.Alpha,
 			Beta:       cfg.Model.Beta,
 			Gamma:      cfg.Model.Gamma,
+			Phi:        cfg.Model.Phi,
 			Steps:      steps,
 			PI:         cfg.Forecast.PI,
 			Confidence: cfg.Forecast.Confidence,

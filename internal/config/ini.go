@@ -134,7 +134,19 @@ func setModelINIKey(m *ModelConfig, key, val string) error {
 			return fmt.Errorf("period: %w", err)
 		}
 		m.Period = p
-	case "alpha", "beta", "gamma":
+	case "damped":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("damped: %w", err)
+		}
+		m.Damped = b
+	case "loss_steps":
+		ls, err := strconv.Atoi(val)
+		if err != nil {
+			return fmt.Errorf("loss_steps: %w", err)
+		}
+		m.LossSteps = ls
+	case "alpha", "beta", "gamma", "phi":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return fmt.Errorf("%s: %w", key, err)
@@ -146,6 +158,9 @@ func setModelINIKey(m *ModelConfig, key, val string) error {
 			m.Beta = &f
 		case "gamma":
 			m.Gamma = &f
+		case "phi":
+			m.Phi = &f
+			m.Damped = true
 		}
 	default:
 		return fmt.Errorf("unknown [model] key %q", key)

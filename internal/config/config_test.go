@@ -52,6 +52,9 @@ no_header = false
 [model]
 seasonal = multiplicative
 period = 12
+damped = true
+loss_steps = 5
+phi = 0.9
 alpha = 0.3
 
 [forecast]
@@ -88,6 +91,12 @@ include_fitted = true
 	}
 	if cfg.Model.Period != 12 {
 		t.Errorf("Model.Period = %d, want 12", cfg.Model.Period)
+	}
+	if !cfg.Model.Damped || cfg.Model.Phi == nil || *cfg.Model.Phi != 0.9 {
+		t.Errorf("Model.Damped/Phi = (%v, %v), want (true, 0.9)", cfg.Model.Damped, cfg.Model.Phi)
+	}
+	if cfg.Model.LossSteps != 5 {
+		t.Errorf("Model.LossSteps = %d, want 5", cfg.Model.LossSteps)
 	}
 	if cfg.Model.Alpha == nil || *cfg.Model.Alpha != 0.3 {
 		t.Errorf("Model.Alpha = %v, want 0.3", cfg.Model.Alpha)
@@ -143,6 +152,18 @@ func TestLoad_ValidationErrors(t *testing.T) {
 		{
 			name: "alpha out of range",
 			args: []string{"--file", "a.csv", "--alpha", "1.5"},
+		},
+		{
+			name: "phi out of range zero",
+			args: []string{"--file", "a.csv", "--phi", "0"},
+		},
+		{
+			name: "phi out of range above one",
+			args: []string{"--file", "a.csv", "--phi", "1.2"},
+		},
+		{
+			name: "loss-steps below one",
+			args: []string{"--file", "a.csv", "--loss-steps", "0"},
 		},
 		{
 			name: "confidence out of range",

@@ -43,9 +43,12 @@ Input ingestion strips leading UTF-8 BOMs, sorts rows chronologically, detects f
 | --- | --- | --- | --- |
 | `seasonal` | `--seasonal` | `additive` | `additive`, `multiplicative` (requires all values `> 0`), `none` (double exponential smoothing, $\gamma = 0$), or `auto` (picks `additive` vs `multiplicative` by SSE when seasonal, or falls back to `none`). |
 | `period` | `--period` | `0` | Seasonal period $m \ge 2$, or `0` to auto-detect via detrended ACF & periodogram. Requires $N \ge 2m$. |
+| `damped` | `--damped` | `false` | Enable damped trend ($\phi \in (0, 1]$) to prevent linear trend overshoot over the forecast horizon. |
+| `loss_steps` | `--loss-steps` | `1` | Horizon steps ($h = 1 \dots k$) minimized during parameter optimization (set `> 1` for multi-step horizon optimization). |
 | `alpha` | `--alpha` | auto | Manual level smoothing weight in `[0, 1]` (overrides Nelder-Mead SSE optimization). |
 | `beta` | `--beta` | auto | Manual trend smoothing weight in `[0, 1]`. |
 | `gamma` | `--gamma` | auto | Manual seasonal smoothing weight in `[0, 1]` (must be `0` or unset when `seasonal = none`). |
+| `phi` | `--phi` | auto (`1.0` undamped) | Manual trend damping factor in `(0, 1]` (implies `--damped`). |
 
 > **Tip for non-seasonal / seasonally-adjusted series:** When `period = 0` and `seasonal = additive` (or `multiplicative`), the CLI errors if no statistically significant repeating cycle is found. Set `seasonal = auto` (falls back to double exponential smoothing) or `seasonal = none`, or specify `period = 12` explicitly.
 
@@ -65,7 +68,7 @@ Input ingestion strips leading UTF-8 BOMs, sorts rows chronologically, detects f
 | INI Key (`[output]`) | CLI Flag | Default | Description |
 | --- | --- | --- | --- |
 | `format` | `--format` | `csv` | `csv`, `json`, or `table`. |
-| `metrics` | `--metrics` | `false` | Emit fitted parameters (`α, β, γ`) and `SSE`/`RMSE`/`MAE`/`MAPE` (to `stderr` for `csv`/`table`, or inside JSON). Zero observations are skipped in `MAPE` (`N/A` / `null` if all are zero). |
+| `metrics` | `--metrics` | `true` | Emit fitted parameters (`α, β, γ, φ`) and `SSE`/`RMSE`/`MAE`/`MAPE` (to `stderr` for `csv`/`table`, or inside JSON; pass `--metrics=false` to suppress). Zero observations are skipped in `MAPE` (`N/A` / `null` if all are zero). |
 | `include_fitted` | `--include-fitted` | `false` | Include historical one-step-ahead fitted values alongside future forecasts. |
 
 ## Examples

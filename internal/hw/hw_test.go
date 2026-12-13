@@ -159,6 +159,17 @@ func TestFitAndForecast_ValidationAndManualOverrides(t *testing.T) {
 		t.Error("expected error when non-zero gamma is passed with none mode")
 	}
 
+	// Reject phi outside (0, 1].
+	badPhi := 0.0
+	if _, err := FitAndForecast([]float64{1, 2, 3, 4, 5, 6}, Options{Seasonal: ModeNone, Damped: true, Phi: &badPhi, Steps: 2}); err == nil {
+		t.Error("expected error when phi <= 0")
+	}
+
+	// Reject lossSteps exceeding available residuals.
+	if _, err := FitAndForecast([]float64{1, 2, 3, 4, 5}, Options{Seasonal: ModeNone, LossSteps: 5, Steps: 2}); err == nil {
+		t.Error("expected error when lossSteps >= available residuals")
+	}
+
 	// Manual parameter overrides must be preserved.
 	alpha := 0.25
 	gamma := 0.35
@@ -184,5 +195,91 @@ func TestFitAndForecast_ValidationAndManualOverrides(t *testing.T) {
 	}
 	if resZero.Metrics.MAPE != nil {
 		t.Errorf("MAPE on all-zero series = %v, want nil (N/A)", *resZero.Metrics.MAPE)
+	}
+}
+
+func TestFitAndForecast_DampedTrendFlattensHorizonAndAutoOptimizesPhi(t *testing.T) {
+	t.Parallel()
+
+	vals := make([]float64, 24)
+	for i := range vals {
+		vals[i] = 10 + 2.0*float64(i)
+	}
+
+	undamped, err := FitAndForecast(vals, Options{
+		Seasonal:   ModeNone,
+		Steps:      10,
+		PI:         true,
+		Confidence: []float64{0.95},
+	})
+	if err != nil {
+		t.Fatalf("undamped error: %v", err)
+	}
+
+	phi := 0.8
+	damped, err := FitAndForecast(vals, Options{
+		Seasonal:   ModeNone,
+		Damped:     true,
+		Phi:        &phi,
+		Steps:      10,
+		PI:         true,
+		Confidence: []float64{0.95},
+	})
+	if err != nil {
+		t.Fatalf("damped error: %v", err)
+	}
+	if !damped.Damped || damped.Phi != phi {
+		t.Errorf("Damped/Phi = (%v, %v), want (true, 0.8)", damped.Damped, damped.Phi)
+	}
+	if damped.Forecasts[9].Point >= undamped.Forecasts[9].Point {
+		t.Errorf("damped h=10 (%v) should be below undamped linear trend (%v)", damped.Forecasts[9].Point, undamped.Forecasts[9].Point)
+	}
+
+	// Auto-optimized damped trend on additive seasonal series with decelerating growth.
+	m := 4
+	season := []float64{-4, 2, 5, -3}
+	curve := make([]float64, 24)
+	for i := range curve {
+		curve[i] = 50 + 15*math.Log1p(float64(i)) + season[i%m]
+	}
+	autoDamped, err := FitAndForecast(curve, Options{
+		Seasonal: ModeAdditive,
+		Period:   m,
+		Damped:   true,
+		Steps:    6,
+	})
+	if err != nil {
+		t.Fatalf("autoDamped error: %v", err)
+	}
+	if !autoDamped.Damped || autoDamped.Phi <= 0 || autoDamped.Phi > 1 {
+		t.Errorf("invalid auto-optimized damped phi: %v", autoDamped.Phi)
+	}
+}
+
+func TestFitAndForecast_MultiStepHorizonOptimization(t *testing.T) {
+	t.Parallel()
+
+	m := 4
+	season := []float64{-6, 3, 7, -4}
+	vals := make([]float64, 32)
+	for i := range vals {
+		vals[i] = 40 + 1.2*float64(i) + season[i%m]
+	}
+
+	res, err := FitAndForecast(vals, Options{
+		Seasonal:  ModeAdditive,
+		Period:    m,
+		Damped:    true,
+		LossSteps: 4,
+		Steps:     4,
+	})
+	if err != nil {
+		t.Fatalf("FitAndForecast(LossSteps=4) error: %v", err)
+	}
+	if res.LossSteps != 4 {
+		t.Errorf("LossSteps = %d, want 4", res.LossSteps)
+	}
+	if res.Metrics.RMSE > 1.0 {
+		t.Errorf("RMSE = %v, want < 1.0 on noiseless additive series", res.Metrics.RMSE)
 	}
 }

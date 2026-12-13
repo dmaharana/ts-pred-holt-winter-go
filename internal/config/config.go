@@ -31,11 +31,14 @@ type InputConfig struct {
 
 // ModelConfig configures seasonal detection and Holt-Winters smoothing.
 type ModelConfig struct {
-	Seasonal string
-	Period   int
-	Alpha    *float64
-	Beta     *float64
-	Gamma    *float64
+	Seasonal  string
+	Period    int
+	Damped    bool
+	LossSteps int
+	Alpha     *float64
+	Beta      *float64
+	Gamma     *float64
+	Phi       *float64
 }
 
 // ForecastConfig configures horizon length, prediction intervals, and simulation seeding.
@@ -59,7 +62,8 @@ type OutputConfig struct {
 func Default() Config {
 	return Config{
 		Model: ModelConfig{
-			Seasonal: "additive",
+			Seasonal:  "additive",
+			LossSteps: 1,
 		},
 		Forecast: ForecastConfig{
 			Steps:      12,
@@ -67,7 +71,8 @@ func Default() Config {
 			Seed:       42,
 		},
 		Output: OutputConfig{
-			Format: "csv",
+			Format:  "csv",
+			Metrics: true,
 		},
 	}
 }
@@ -83,9 +88,12 @@ type rawFlags struct {
 	noHeader      bool
 	seasonal      string
 	period        int
+	damped        bool
+	lossSteps     int
 	alpha         float64
 	beta          float64
 	gamma         float64
+	phi           float64
 	steps         int
 	horizon       string
 	until         string
@@ -113,9 +121,12 @@ func Load(args []string, workDir string) (Config, error) {
 	fs.BoolVar(&cli.noHeader, "no-header", false, "treat CSV as headerless")
 	fs.StringVar(&cli.seasonal, "seasonal", "", "seasonality mode: additive|multiplicative|none|auto")
 	fs.IntVar(&cli.period, "period", 0, "seasonal period length (0 = auto-detect)")
+	fs.BoolVar(&cli.damped, "damped", false, "use damped trend (phi in (0, 1])")
+	fs.IntVar(&cli.lossSteps, "loss-steps", 1, "horizon steps for SSE parameter optimization")
 	fs.Float64Var(&cli.alpha, "alpha", 0, "manual level smoothing parameter in [0, 1]")
 	fs.Float64Var(&cli.beta, "beta", 0, "manual trend smoothing parameter in [0, 1]")
 	fs.Float64Var(&cli.gamma, "gamma", 0, "manual seasonal smoothing parameter in [0, 1]")
+	fs.Float64Var(&cli.phi, "phi", 1.0, "manual trend damping factor in (0, 1]")
 	fs.IntVar(&cli.steps, "steps", 0, "number of future steps to forecast")
 	fs.StringVar(&cli.horizon, "horizon", "", "forecast duration (e.g. 7d, 24h)")
 	fs.StringVar(&cli.until, "until", "", "forecast end timestamp")
@@ -123,7 +134,7 @@ func Load(args []string, workDir string) (Config, error) {
 	fs.StringVar(&cli.confidence, "confidence", "", "comma-separated confidence levels in (0, 1)")
 	fs.Uint64Var(&cli.seed, "seed", 42, "random seed for multiplicative prediction intervals")
 	fs.StringVar(&cli.format, "format", "", "output format: csv|json|table")
-	fs.BoolVar(&cli.metrics, "metrics", false, "print model parameters and accuracy metrics")
+	fs.BoolVar(&cli.metrics, "metrics", true, "print model parameters and accuracy metrics")
 	fs.BoolVar(&cli.includeFitted, "include-fitted", false, "include historical fitted rows in output")
 
 	if err := fs.Parse(args); err != nil {
@@ -170,9 +181,12 @@ Flags:
   --no-header              CSV has no header row
   --seasonal <mode>        additive (default) | multiplicative | none | auto
   --period <n>             Seasonal period length (0 = auto-detect via ACF/periodogram)
+  --damped                 Enable damped trend (phi in (0, 1])
+  --loss-steps <n>         Horizon steps minimized during optimization (default: 1)
   --alpha <f>              Manual level smoothing weight in [0, 1]
   --beta <f>               Manual trend smoothing weight in [0, 1]
   --gamma <f>              Manual seasonal smoothing weight in [0, 1]
+  --phi <f>                Manual trend damping factor in (0, 1] (implies --damped)
   --steps <n>              Number of future steps to forecast (default: 12)
   --horizon <duration>     Future duration to forecast (e.g. 24h, 7d)
   --until <timestamp>      Target end timestamp for forecast
@@ -180,7 +194,7 @@ Flags:
   --confidence <levels>    Comma-separated confidence levels in (0, 1) (default: 0.95)
   --seed <n>               RNG seed for multiplicative prediction intervals (default: 42)
   --format <fmt>           Output format: csv (default) | json | table
-  --metrics                Emit fitted parameters and accuracy metrics (stderr or JSON)
+  --metrics                Emit fitted parameters and accuracy metrics (default: true; --metrics=false to disable)
   --include-fitted         Include historical fitted values in output
 `
 }
@@ -222,6 +236,12 @@ func applyCLIOverrides(
 	if visited["period"] {
 		cfg.Model.Period = cli.period
 	}
+	if visited["damped"] {
+		cfg.Model.Damped = cli.damped
+	}
+	if visited["loss-steps"] {
+		cfg.Model.LossSteps = cli.lossSteps
+	}
 	if visited["alpha"] {
 		v := cli.alpha
 		cfg.Model.Alpha = &v
@@ -233,6 +253,13 @@ func applyCLIOverrides(
 	if visited["gamma"] {
 		v := cli.gamma
 		cfg.Model.Gamma = &v
+	}
+	if visited["phi"] {
+		v := cli.phi
+		cfg.Model.Phi = &v
+		if !visited["damped"] {
+			cfg.Model.Damped = true
+		}
 	}
 
 	cliHorizons := 0
@@ -313,6 +340,9 @@ func (c Config) Validate() error {
 	if c.Model.Period < 0 || c.Model.Period == 1 {
 		return fmt.Errorf("invalid seasonal period %d (must be 0 for auto-detect, or >= 2)", c.Model.Period)
 	}
+	if c.Model.LossSteps < 1 {
+		return fmt.Errorf("loss-steps must be >= 1, got %d", c.Model.LossSteps)
+	}
 
 	params := []struct {
 		name string
@@ -326,6 +356,9 @@ func (c Config) Validate() error {
 		if p.ptr != nil && (*p.ptr < 0 || *p.ptr > 1) {
 			return fmt.Errorf("%s must be in [0, 1], got %g", p.name, *p.ptr)
 		}
+	}
+	if c.Model.Phi != nil && (*c.Model.Phi <= 0 || *c.Model.Phi > 1) {
+		return fmt.Errorf("phi must be in (0, 1], got %g", *c.Model.Phi)
 	}
 
 	if c.Forecast.Horizon == "" && c.Forecast.Until == "" && c.Forecast.Steps <= 0 {

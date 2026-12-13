@@ -29,9 +29,12 @@ const (
 type Options struct {
 	Seasonal   SeasonalityMode
 	Period     int
+	Damped     bool
+	LossSteps  int
 	Alpha      *float64
 	Beta       *float64
 	Gamma      *float64
+	Phi        *float64
 	Steps      int
 	PI         bool
 	Confidence []float64
@@ -72,9 +75,12 @@ type Metrics struct {
 type Result struct {
 	Mode      SeasonalityMode
 	Period    int
+	Damped    bool
+	LossSteps int
 	Alpha     float64
 	Beta      float64
 	Gamma     float64
+	Phi       float64
 	Metrics   Metrics
 	Fitted    []FittedValue
 	Forecasts []PointForecast
@@ -83,13 +89,17 @@ type Result struct {
 type fitState struct {
 	mode         SeasonalityMode
 	period       int
+	damped       bool
+	lossSteps    int
 	alpha        float64
 	beta         float64
 	gamma        float64
+	phi          float64
 	level        float64
 	trend        float64
 	season       []float64
 	sse          float64
+	optSSE       float64
 	fitted       []FittedValue
 	relResiduals []float64
 }
@@ -98,6 +108,15 @@ type fitState struct {
 func FitAndForecast(values []float64, opts Options) (*Result, error) {
 	if opts.Steps <= 0 {
 		return nil, fmt.Errorf("steps must be > 0, got %d", opts.Steps)
+	}
+	if opts.Phi != nil && (*opts.Phi <= 0 || *opts.Phi > 1) {
+		return nil, fmt.Errorf("phi must be in (0, 1], got %g", *opts.Phi)
+	}
+	if opts.LossSteps < 0 {
+		return nil, fmt.Errorf("loss_steps must be >= 1, got %d", opts.LossSteps)
+	}
+	if opts.LossSteps == 0 {
+		opts.LossSteps = 1
 	}
 	if len(values) < 2 {
 		return nil, fmt.Errorf("need at least 2 observations, got %d", len(values))
@@ -163,7 +182,7 @@ func fitAuto(values []float64, m int, opts Options) (*Result, error) {
 
 	if allPositive(values) {
 		mult, err := fitSingle(values, ModeMultiplicative, m, opts)
-		if err == nil && mult.sse < best.sse {
+		if err == nil && mult.optSSE < best.optSSE {
 			best = mult
 		}
 	}
@@ -194,6 +213,18 @@ func validateSeriesForMode(values []float64, mode SeasonalityMode, m int) error 
 }
 
 func fitSingle(values []float64, mode SeasonalityMode, m int, opts Options) (*fitState, error) {
+	lossSteps := opts.LossSteps
+	if lossSteps <= 0 {
+		lossSteps = 1
+	}
+	startIdx := 1
+	if mode != ModeNone {
+		startIdx = m
+	}
+	if lossSteps > 1 && startIdx+lossSteps >= len(values) {
+		return nil, fmt.Errorf("loss_steps (%d) must be less than available training residuals (%d)", lossSteps, len(values)-startIdx)
+	}
+
 	var initLevel, initTrend float64
 	var initSeason []float64
 
@@ -204,60 +235,72 @@ func fitSingle(values []float64, mode SeasonalityMode, m int, opts Options) (*fi
 		initLevel, initTrend, initSeason = initSeasonalStates(values, mode, m)
 	}
 
-	fixed := [3]*float64{opts.Alpha, opts.Beta, opts.Gamma}
+	damped := opts.Damped || opts.Phi != nil
+	fixed := [4]*float64{opts.Alpha, opts.Beta, opts.Gamma, opts.Phi}
 	if mode == ModeNone {
 		zero := 0.0
 		fixed[2] = &zero
 	}
+	if !damped {
+		one := 1.0
+		fixed[3] = &one
+	}
 
-	freeIndices := make([]int, 0, 3)
+	freeIndices := make([]int, 0, 4)
 	for i, f := range fixed {
 		if f == nil {
 			freeIndices = append(freeIndices, i)
 		}
 	}
 
-	unpack := func(x []float64) (float64, float64, float64) {
-		var p [3]float64
+	unpack := func(x []float64) (float64, float64, float64, float64) {
+		var p [4]float64
 		for i, f := range fixed {
 			if f != nil {
 				p[i] = *f
 			}
 		}
 		for idx, freePos := range freeIndices {
-			p[freePos] = x[idx]
+			if freePos == 3 {
+				// Map optimizer coordinate [0, 1] into practical damping range [0.5, 1.0].
+				p[freePos] = 0.5 + 0.5*x[idx]
+			} else {
+				p[freePos] = x[idx]
+			}
 		}
-		return p[0], p[1], p[2]
+		return p[0], p[1], p[2], p[3]
 	}
 
-	var alpha, beta, gamma float64
+	var alpha, beta, gamma, phi float64
 	if len(freeIndices) == 0 {
-		alpha, beta, gamma = unpack(nil)
+		alpha, beta, gamma, phi = unpack(nil)
 	} else {
-		starts := buildStarts(len(freeIndices))
+		starts := buildStarts(freeIndices)
 		best := nelderMeadBox(func(x []float64) float64 {
-			a, b, g := unpack(x)
-			st := runHoltWinters(values, mode, m, a, b, g, initLevel, initTrend, initSeason, false)
-			return st.sse
+			a, b, g, ph := unpack(x)
+			st := runHoltWinters(values, mode, m, damped, lossSteps, a, b, g, ph, initLevel, initTrend, initSeason, false)
+			return st.optSSE
 		}, starts, 250)
-		alpha, beta, gamma = unpack(best)
+		alpha, beta, gamma, phi = unpack(best)
 	}
 
-	finalState := runHoltWinters(values, mode, m, alpha, beta, gamma, initLevel, initTrend, initSeason, true)
+	finalState := runHoltWinters(values, mode, m, damped, lossSteps, alpha, beta, gamma, phi, initLevel, initTrend, initSeason, true)
 	return finalState, nil
 }
 
-func buildStarts(dim int) [][]float64 {
-	seeds := [][3]float64{
-		{0.2, 0.1, 0.1},
-		{0.5, 0.1, 0.2},
-		{0.8, 0.1, 0.1},
-		{0.3, 0.05, 0.4},
+func buildStarts(freeIndices []int) [][]float64 {
+	seeds := [][4]float64{
+		{0.2, 0.1, 0.1, 0.8},
+		{0.5, 0.1, 0.2, 0.9},
+		{0.8, 0.1, 0.1, 0.6},
+		{0.3, 0.05, 0.4, 0.95},
 	}
 	starts := make([][]float64, len(seeds))
 	for i, s := range seeds {
-		v := make([]float64, dim)
-		copy(v, s[:dim])
+		v := make([]float64, len(freeIndices))
+		for j, pos := range freeIndices {
+			v[j] = s[pos]
+		}
 		starts[i] = v
 	}
 	return starts
@@ -371,9 +414,12 @@ func runHoltWinters(
 	values []float64,
 	mode SeasonalityMode,
 	m int,
+	damped bool,
+	lossSteps int,
 	alpha float64,
 	beta float64,
 	gamma float64,
+	phi float64,
 	initLevel float64,
 	initTrend float64,
 	initSeason []float64,
@@ -398,32 +444,37 @@ func runHoltWinters(
 		relResiduals = make([]float64, 0, n-startIdx)
 	}
 
-	var sse float64
+	var sse, optSSE float64
 	for t := startIdx; t < n; t++ {
 		var yhat float64
+		dampedTrend := phi * trend
 		switch mode {
 		case ModeNone:
-			yhat = level + trend
-			nextLevel := alpha*values[t] + (1-alpha)*(level+trend)
-			nextTrend := beta*(nextLevel-level) + (1-beta)*trend
+			yhat = level + dampedTrend
+			nextLevel := alpha*values[t] + (1-alpha)*(level+dampedTrend)
+			nextTrend := beta*(nextLevel-level) + (1-beta)*dampedTrend
 			level = nextLevel
 			trend = nextTrend
 		case ModeAdditive:
 			sPrev := seasons[t-m]
-			yhat = level + trend + sPrev
-			nextLevel := alpha*(values[t]-sPrev) + (1-alpha)*(level+trend)
-			nextTrend := beta*(nextLevel-level) + (1-beta)*trend
+			yhat = level + dampedTrend + sPrev
+			nextLevel := alpha*(values[t]-sPrev) + (1-alpha)*(level+dampedTrend)
+			nextTrend := beta*(nextLevel-level) + (1-beta)*dampedTrend
 			seasons[t] = gamma*(values[t]-nextLevel) + (1-gamma)*sPrev
 			level = nextLevel
 			trend = nextTrend
 		case ModeMultiplicative:
 			sPrev := seasons[t-m]
-			yhat = (level + trend) * sPrev
-			level, trend, seasons[t] = multiplicativeStep(level, trend, sPrev, values[t], alpha, beta, gamma)
+			yhat = (level + dampedTrend) * sPrev
+			level, trend, seasons[t] = multiplicativeStep(level, trend, sPrev, values[t], alpha, beta, gamma, phi)
 		}
 
 		residual := values[t] - yhat
 		sse += residual * residual
+
+		if lossSteps > 1 && t+lossSteps < n {
+			optSSE += multiStepOriginSSE(values, mode, m, t, lossSteps, level, trend, phi, seasons)
+		}
 
 		if keepHistory {
 			fitted = append(fitted, FittedValue{
@@ -438,6 +489,10 @@ func runHoltWinters(
 		}
 	}
 
+	if lossSteps <= 1 {
+		optSSE = sse
+	}
+
 	var finalSeason []float64
 	if mode != ModeNone {
 		finalSeason = make([]float64, m)
@@ -447,24 +502,63 @@ func runHoltWinters(
 	return &fitState{
 		mode:         mode,
 		period:       m,
+		damped:       damped,
+		lossSteps:    lossSteps,
 		alpha:        alpha,
 		beta:         beta,
 		gamma:        gamma,
+		phi:          phi,
 		level:        level,
 		trend:        trend,
 		season:       finalSeason,
 		sse:          sse,
+		optSSE:       optSSE,
 		fitted:       fitted,
 		relResiduals: relResiduals,
 	}
 }
 
-func multiplicativeStep(level, trend, sPrev, y, alpha, beta, gamma float64) (float64, float64, float64) {
+func multiStepOriginSSE(
+	values []float64,
+	mode SeasonalityMode,
+	m int,
+	t int,
+	lossSteps int,
+	level float64,
+	trend float64,
+	phi float64,
+	seasons []float64,
+) float64 {
+	var sum float64
+	phiPow := 1.0
+	phiSum := 0.0
+	for h := 1; h <= lossSteps; h++ {
+		phiPow *= phi
+		phiSum += phiPow
+		var pred float64
+		switch mode {
+		case ModeNone:
+			pred = level + phiSum*trend
+		case ModeAdditive:
+			s := seasons[t-m+1+((h-1)%m)]
+			pred = level + phiSum*trend + s
+		case ModeMultiplicative:
+			s := seasons[t-m+1+((h-1)%m)]
+			pred = (level + phiSum*trend) * s
+		}
+		diff := values[t+h] - pred
+		sum += diff * diff
+	}
+	return sum
+}
+
+func multiplicativeStep(level, trend, sPrev, y, alpha, beta, gamma, phi float64) (float64, float64, float64) {
 	if math.Abs(sPrev) < 1e-12 {
 		sPrev = 1e-12
 	}
-	nextLevel := alpha*(y/sPrev) + (1-alpha)*(level+trend)
-	nextTrend := beta*(nextLevel-level) + (1-beta)*trend
+	dampedTrend := phi * trend
+	nextLevel := alpha*(y/sPrev) + (1-alpha)*(level+dampedTrend)
+	nextTrend := beta*(nextLevel-level) + (1-beta)*dampedTrend
 	denom := nextLevel
 	if math.Abs(denom) < 1e-12 {
 		denom = 1e-12
@@ -480,9 +574,12 @@ func buildResult(st *fitState, opts Options) *Result {
 	return &Result{
 		Mode:      st.mode,
 		Period:    st.period,
+		Damped:    st.damped,
+		LossSteps: st.lossSteps,
 		Alpha:     st.alpha,
 		Beta:      st.beta,
 		Gamma:     st.gamma,
+		Phi:       st.phi,
 		Metrics:   metrics,
 		Fitted:    st.fitted,
 		Forecasts: forecasts,
@@ -522,15 +619,19 @@ func computeMetrics(sse float64, fitted []FittedValue) Metrics {
 
 func generateForecasts(st *fitState, sigma float64, opts Options) []PointForecast {
 	forecasts := make([]PointForecast, opts.Steps)
+	phiSum := 0.0
+	phiPow := 1.0
 	for h := 1; h <= opts.Steps; h++ {
+		phiPow *= st.phi
+		phiSum += phiPow
 		var point float64
 		switch st.mode {
 		case ModeNone:
-			point = st.level + float64(h)*st.trend
+			point = st.level + phiSum*st.trend
 		case ModeAdditive:
-			point = st.level + float64(h)*st.trend + st.season[(h-1)%st.period]
+			point = st.level + phiSum*st.trend + st.season[(h-1)%st.period]
 		case ModeMultiplicative:
-			point = (st.level + float64(h)*st.trend) * st.season[(h-1)%st.period]
+			point = (st.level + phiSum*st.trend) * st.season[(h-1)%st.period]
 		}
 		forecasts[h-1] = PointForecast{
 			Step:  h,
@@ -552,13 +653,17 @@ func generateForecasts(st *fitState, sigma float64, opts Options) []PointForecas
 }
 
 func applyAnalyticalPI(forecasts []PointForecast, st *fitState, sigma float64, confidence []float64) {
-	// Multi-step variance weights psi_j derived from the additive/linear smoothing equations.
+	// Multi-step variance weights psi_j derived from the damped additive/linear smoothing equations.
 	cumPsiSq := 1.0
+	phiSum := 0.0
+	phiPow := 1.0
 	for i := range forecasts {
 		h := i + 1
 		if h > 1 {
 			j := h - 1
-			psi := st.alpha * (1 + float64(j)*st.beta)
+			phiPow *= st.phi
+			phiSum += phiPow
+			psi := st.alpha * (1 + st.beta*phiSum)
 			if st.period > 0 && j%st.period == 0 {
 				psi += st.gamma * (1 - st.alpha)
 			}
@@ -617,7 +722,7 @@ func applyMultiplicativePI(
 		for h := range steps {
 			sIdx := h % m
 			sPrev := seasonBuf[sIdx]
-			yhat := (level + trend) * sPrev
+			yhat := (level + st.phi*trend) * sPrev
 
 			relErr := st.relResiduals[rng.IntN(len(st.relResiduals))]
 			ySim := yhat * (1 + relErr)
@@ -635,6 +740,7 @@ func applyMultiplicativePI(
 				st.alpha,
 				st.beta,
 				st.gamma,
+				st.phi,
 			)
 		}
 	}

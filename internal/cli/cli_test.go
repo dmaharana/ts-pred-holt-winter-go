@@ -47,7 +47,7 @@ func TestRun_CSVDefaultAndMetricsToStderr(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := Run(
-		[]string{"--file", csvPath, "--steps", "3", "--pi", "--metrics"},
+		[]string{"--file", csvPath, "--steps", "3", "--damped", "--loss-steps", "3", "--pi", "--metrics"},
 		dir,
 		strings.NewReader(""),
 		&stdout,
@@ -67,8 +67,8 @@ func TestRun_CSVDefaultAndMetricsToStderr(t *testing.T) {
 	if !strings.HasPrefix(lines[1], "1951-01-01,") {
 		t.Errorf("first forecast row = %q, want 1951-01-01 prefix", lines[1])
 	}
-	if !strings.Contains(stderr.String(), "RMSE=") || !strings.Contains(stderr.String(), "alpha=") {
-		t.Errorf("expected model summary on stderr, got %q", stderr.String())
+	if !strings.Contains(stderr.String(), "RMSE=") || !strings.Contains(stderr.String(), "alpha=") || !strings.Contains(stderr.String(), "phi=") || !strings.Contains(stderr.String(), "loss_steps=3") {
+		t.Errorf("expected model summary with phi and loss_steps on stderr, got %q", stderr.String())
 	}
 }
 
@@ -158,6 +158,12 @@ format = table
 	out := stdout.String()
 	if !strings.Contains(out, "LOWER_80") || !strings.Contains(out, "UPPER_95") || !strings.Contains(out, "1951-01-01") {
 		t.Errorf("unexpected table output:\n%s", out)
+	}
+	errOut := stderr.String()
+	for _, want := range []string{"MAPE=", "alpha=", "beta=", "phi="} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("expected %q in default stderr summary, got %q", want, errOut)
+		}
 	}
 }
 

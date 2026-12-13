@@ -43,3 +43,7 @@ _Avoid_: Error term, noise, delta
 **Smoothing Parameters**:
 The weights ($\alpha$ for level, $\beta$ for trend, $\gamma$ for seasonality) governing how strongly the model adapts to recent Observations.
 _Avoid_: Coefficients, hyperparameters
+
+**Damping Factor**:
+The multiplier ($\phi \in (0, 1]$) that decays the trend slope across future forecast steps to prevent linear overshoot.
+_Avoid_: Decay rate, trend attenuation

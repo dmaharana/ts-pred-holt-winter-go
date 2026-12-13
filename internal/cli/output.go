@@ -20,15 +20,18 @@ type groupResult struct {
 }
 
 type jsonModel struct {
-	Mode   string   `json:"mode"`
-	Period int      `json:"period"`
-	Alpha  float64  `json:"alpha"`
-	Beta   float64  `json:"beta"`
-	Gamma  float64  `json:"gamma"`
-	SSE    float64  `json:"sse"`
-	RMSE   float64  `json:"rmse"`
-	MAE    float64  `json:"mae"`
-	MAPE   *float64 `json:"mape"`
+	Mode      string   `json:"mode"`
+	Period    int      `json:"period"`
+	Damped    bool     `json:"damped"`
+	LossSteps int      `json:"loss_steps"`
+	Alpha     float64  `json:"alpha"`
+	Beta      float64  `json:"beta"`
+	Gamma     float64  `json:"gamma"`
+	Phi       float64  `json:"phi"`
+	SSE       float64  `json:"sse"`
+	RMSE      float64  `json:"rmse"`
+	MAE       float64  `json:"mae"`
+	MAPE      *float64 `json:"mape"`
 }
 
 type jsonFittedRow struct {
@@ -130,15 +133,18 @@ func buildJSONPayload(cfg config.Config, gr groupResult) jsonPayload {
 
 	if cfg.Output.Metrics {
 		payload.Model = &jsonModel{
-			Mode:   string(res.Mode),
-			Period: res.Period,
-			Alpha:  res.Alpha,
-			Beta:   res.Beta,
-			Gamma:  res.Gamma,
-			SSE:    res.Metrics.SSE,
-			RMSE:   res.Metrics.RMSE,
-			MAE:    res.Metrics.MAE,
-			MAPE:   res.Metrics.MAPE,
+			Mode:      string(res.Mode),
+			Period:    res.Period,
+			Damped:    res.Damped,
+			LossSteps: res.LossSteps,
+			Alpha:     res.Alpha,
+			Beta:      res.Beta,
+			Gamma:     res.Gamma,
+			Phi:       res.Phi,
+			SSE:       res.Metrics.SSE,
+			RMSE:      res.Metrics.RMSE,
+			MAE:       res.Metrics.MAE,
+			MAPE:      res.Metrics.MAPE,
 		}
 	}
 
@@ -288,13 +294,16 @@ func writeMetricsStderr(w io.Writer, groupKey string, res *hw.Result) {
 	}
 	fmt.Fprintf(
 		w,
-		"%sseasonal=%s period=%d alpha=%.4f beta=%.4f gamma=%.4f SSE=%.4f RMSE=%.4f MAE=%.4f MAPE=%s\n",
+		"%sseasonal=%s period=%d damped=%t loss_steps=%d alpha=%.4f beta=%.4f gamma=%.4f phi=%.4f SSE=%.4f RMSE=%.4f MAE=%.4f MAPE=%s\n",
 		prefix,
 		res.Mode,
 		res.Period,
+		res.Damped,
+		res.LossSteps,
 		res.Alpha,
 		res.Beta,
 		res.Gamma,
+		res.Phi,
 		res.Metrics.SSE,
 		res.Metrics.RMSE,
 		res.Metrics.MAE,
