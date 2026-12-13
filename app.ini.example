@@ -1,0 +1,37 @@
+# Example configuration for holtwinters CLI.
+# Copy to app.ini in your working directory or pass via --config <path>.
+# CLI flags override any setting defined here.
+
+[input]
+file = data.csv
+time_col =
+value_col =
+time_format =
+filter =
+group_by =
+no_header = false
+
+[model]
+# additive | multiplicative | none | auto
+seasonal = additive
+# 0 = auto-detect via ACF/periodogram
+period = 0
+# Optional manual overrides in [0, 1]
+alpha =
+beta =
+gamma =
+
+[forecast]
+# Specify one of steps, horizon (e.g. 24h, 7d), or until (timestamp)
+steps = 12
+horizon =
+until =
+pi = false
+confidence = 0.95
+seed = 42
+
+[output]
+# csv | json | table
+format = csv
+metrics = false
+include_fitted = false
